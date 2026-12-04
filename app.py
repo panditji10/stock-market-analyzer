@@ -67,6 +67,40 @@ st.markdown(
             font-size: 0.95rem;
             color: #e2e8f0;
         }
+        .fx-card-local {
+            background: rgba(15, 35, 62, 0.88);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            border-radius: 12px;
+            padding: 12px 15px;
+            margin-bottom: 10px;
+        }
+        .fx-card-inr {
+            background: linear-gradient(120deg, rgba(16, 65, 58, 0.78), rgba(11, 38, 56, 0.92));
+            border: 1px solid rgba(52, 211, 153, 0.45);
+            border-radius: 12px;
+            padding: 12px 15px;
+            margin-bottom: 10px;
+        }
+        .fx-label {
+            font-size: 0.78rem;
+            color: #93c5fd;
+            margin-bottom: 3px;
+        }
+        .fx-label-inr {
+            font-size: 0.78rem;
+            color: #6ee7b7;
+            margin-bottom: 3px;
+        }
+        .fx-value {
+            font-size: 1.35rem;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+        .fx-sub {
+            font-size: 0.75rem;
+            color: #cbd5e1;
+            margin-top: 2px;
+        }
         [data-testid="stMetric"] {
             background: rgba(15, 35, 62, 0.82);
             border: 1px solid rgba(125, 211, 252, 0.16);
@@ -87,8 +121,11 @@ st.markdown(
             .top-title {
                 font-size: 1.28rem;
             }
-            .top-header, .level-box {
-                padding: 12px 14px;
+            .top-header, .level-box, .fx-card-local, .fx-card-inr {
+                padding: 11px 13px;
+            }
+            .fx-value {
+                font-size: 1.15rem;
             }
         }
     </style>
@@ -112,6 +149,21 @@ CURRENCY_SYMBOLS = {
     "KRW": "₩",
 }
 
+FALLBACK_INR_RATES = {
+    "INR": 1.0,
+    "USD": 85.0,
+    "EUR": 92.0,
+    "GBP": 108.0,
+    "JPY": 0.57,
+    "CNY": 11.8,
+    "HKD": 10.9,
+    "SGD": 63.5,
+    "AUD": 55.5,
+    "CAD": 61.0,
+    "CHF": 96.0,
+    "KRW": 0.062,
+}
+
 
 def get_currency_symbol(currency_code: str, ticker_symbol: str = "") -> str:
     code = (currency_code or "").upper().strip()
@@ -121,6 +173,23 @@ def get_currency_symbol(currency_code: str, ticker_symbol: str = "") -> str:
     if t.endswith(".NS") or t.endswith(".BO"):
         return "₹"
     return f"{code} " if code else "$"
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_inr_exchange_rate(currency_code: str) -> float:
+    code = (currency_code or "USD").upper().strip()
+    if code == "INR":
+        return 1.0
+    try:
+        fx = yf.Ticker(f"{code}INR=X")
+        hist = fx.history(period="5d")
+        if not hist.empty:
+            rate = float(hist["Close"].dropna().iloc[-1])
+            if rate > 0:
+                return round(rate, 4)
+    except Exception:
+        pass
+    return FALLBACK_INR_RATES.get(code, 85.0)
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -145,7 +214,6 @@ def search_global_stocks_online(query: str, limit: int = 4) -> list[dict]:
     results = []
     seen = set()
 
-    # 1. Yahoo Finance Search API (Online)
     for host in ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com"):
         try:
             encoded = urllib.parse.quote(search_q)
@@ -174,7 +242,6 @@ def search_global_stocks_online(query: str, limit: int = 4) -> list[dict]:
         except Exception:
             continue
 
-    # 2. yfinance Search fallback (Online)
     try:
         s_obj = yf.Search(search_q, max_results=8, news_count=0, enable_fuzzy_query=True)
         for item in getattr(s_obj, "quotes", []) or []:
@@ -219,7 +286,7 @@ def fetch_price_and_fundamentals(ticker_symbol: str, period: str = "5y"):
     stock = yf.Ticker(ticker_symbol)
     price_df = stock.history(period=period)
     if price_df.empty:
-        return None, {}, "$"
+        return None, {}, "$", "USD", 85.0
 
     price_df = price_df[["Open", "High", "Low", "Close", "Volume"]].reset_index()
     price_df["Date"] = pd.to_datetime(price_df["Date"]).dt.tz_localize(None)
@@ -230,8 +297,9 @@ def fetch_price_and_fundamentals(ticker_symbol: str, period: str = "5y"):
     except Exception:
         info = {}
 
-    curr_code = info.get("currency", "INR" if ticker_symbol.endswith((".NS", ".BO")) else "USD")
+    curr_code = str(info.get("currency") or ("INR" if ticker_symbol.endswith((".NS", ".BO")) else "USD")).upper().strip()
     curr_sym = get_currency_symbol(curr_code, ticker_symbol)
+    inr_rate = get_inr_exchange_rate(curr_code)
 
     market_cap_raw = info.get("marketCap")
     debt_to_equity_raw = info.get("debtToEquity")
@@ -253,7 +321,7 @@ def fetch_price_and_fundamentals(ticker_symbol: str, period: str = "5y"):
         "ROE (%)": round(roe_raw * 100, 2) if roe_raw is not None else "N/A",
         "Promoter / Insider (%)": round(promoter_raw * 100, 2) if promoter_raw is not None else "N/A",
     }
-    return price_df, fundamentals, curr_sym
+    return price_df, fundamentals, curr_sym, curr_code, inr_rate
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -527,7 +595,7 @@ st.markdown(
     """
     <div class="top-header">
         <div class="top-title">📈 AI Stock Market Analyzer</div>
-        <p class="top-subtitle">7 Separate Stock Boxes • 100% Online Global Search • World Financial News • Clean Graphs & Comparison Table</p>
+        <p class="top-subtitle">7 Separate Stock Boxes • Global Search + Foreign-to-INR (₹) Box • World Financial News & Clean Graphs</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -604,7 +672,7 @@ if not ordered_tickers:
 stock_bundles = []
 for sym in ordered_tickers:
     s_clean = sym.split(".")[0]
-    s_df, s_fund, curr_sym = fetch_price_and_fundamentals(sym, period=period)
+    s_df, s_fund, curr_sym, curr_code, inr_rate = fetch_price_and_fundamentals(sym, period=period)
     if s_df is None or s_df.empty:
         st.warning(f"'{sym}' ka data nahi mila — skip kiya gaya.")
         continue
@@ -629,6 +697,8 @@ for sym in ordered_tickers:
         "ticker": sym,
         "clean_name": s_clean,
         "curr_sym": curr_sym,
+        "curr_code": curr_code,
+        "inr_rate": inr_rate,
         "company_name": comp_name,
         "df": s_ind,
         "fundamentals": s_fund,
@@ -648,23 +718,57 @@ tab_stocks, tab_table, tab_news = st.tabs([
 
 with tab_stocks:
     st.markdown(f"### Har Stock Ki Poori Detail + Apna Alag Graph ({selected_label})")
-    st.caption("Kisi bhi stock ko kholein — pehle uski poori information aayegi aur neeche usi stock ka apna clean graph dikhega.")
+    st.caption("Kisi bhi stock ko kholein — other country ke stock ke price ke just bagal mein Indian Rupee (₹) box dikhega.")
 
     for idx, b in enumerate(stock_bundles):
         res = b["res"]
         fund = b["fundamentals"]
         csym = b["curr_sym"]
+        ccode = b["curr_code"]
+        inr_rate = b["inr_rate"]
+        latest_close = res["latest_close"]
+        inr_price = latest_close * inr_rate
+        is_foreign = ccode != "INR"
+
         p_chance = res["profit_chance"]
         l_chance = res["loss_chance"]
         conviction = get_conviction_label(p_chance)
         bias = "Bullish Tilt" if p_chance >= 58 else ("Bearish Tilt" if l_chance >= 58 else "Balanced / Mixed")
 
+        foreign_header_tag = f" ({csym}{latest_close:.2f} ≈ ₹{inr_price:,.2f})" if is_foreign else f" ({csym}{latest_close:,.2f})"
+
         with st.expander(
-            f"{idx + 1}. {b['ticker']} ({b['company_name']})  —  Profit: {p_chance:.1f}% | Loss: {l_chance:.1f}%",
+            f"{idx + 1}. {b['ticker']} ({b['company_name']}){foreign_header_tag} — Profit: {p_chance:.1f}% | Loss: {l_chance:.1f}%",
             expanded=(idx == 0),
         ):
+            if is_foreign:
+                # Foreign stock: Country currency box + right beside it Indian Rupee (₹) box
+                fx_col1, fx_col2 = st.columns(2)
+                with fx_col1:
+                    st.markdown(
+                        f"""
+                        <div class="fx-card-local">
+                            <div class="fx-label">🌍 Stock Price ({ccode})</div>
+                            <div class="fx-value">{csym}{latest_close:,.2f}</div>
+                            <div class="fx-sub">Original Market Currency</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with fx_col2:
+                    st.markdown(
+                        f"""
+                        <div class="fx-card-inr">
+                            <div class="fx-label-inr">🇮🇳 Indian Currency Price (INR ₹)</div>
+                            <div class="fx-value">₹{inr_price:,.2f}</div>
+                            <div class="fx-sub">Rate: 1 {ccode} = ₹{inr_rate:.2f}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Closing Price", f"{csym}{res['latest_close']:.2f}")
+            m1.metric("Closing Price", f"{csym}{latest_close:,.2f}")
             m2.metric("Profit Chance", f"{p_chance:.1f}%", delta=bias)
             m3.metric("Loss Chance", f"{l_chance:.1f}%", delta_color="inverse")
             m4.metric("Conviction", conviction)
@@ -674,9 +778,10 @@ with tab_stocks:
             st.markdown(
                 f"""
                 <div class="level-box">
-                    <strong>Closing Price:</strong> {csym}{res['latest_close']:.2f} &nbsp;|&nbsp;
-                    <strong>50-Day Average:</strong> {csym}{res['latest_sma50']:.2f} &nbsp;|&nbsp;
-                    <strong>RSI (14):</strong> {res['latest_rsi']:.1f}
+                    <strong>Closing Price:</strong> {csym}{latest_close:,.2f}
+                    {"&nbsp;|&nbsp; <strong>In INR:</strong> ₹" + f"{inr_price:,.2f}" if is_foreign else ""}
+                    &nbsp;|&nbsp; <strong>50-Day Average:</strong> {csym}{res['latest_sma50']:,.2f}
+                    &nbsp;|&nbsp; <strong>RSI (14):</strong> {res['latest_rsi']:.1f}
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -720,11 +825,15 @@ with tab_table:
         fund = b["fundamentals"]
         news = b["sentiment"]
         csym = b["curr_sym"]
+        ccode = b["curr_code"]
+        is_foreign = ccode != "INR"
+        inr_val_str = f"₹{res['latest_close'] * b['inr_rate']:,.2f}" if is_foreign else "—"
         table_rows.append({
             "Ticker": b["ticker"],
             "Company": b["company_name"],
-            "Closing Price": f"{csym}{res['latest_close']:.2f}",
-            "50-Day Avg": f"{csym}{res['latest_sma50']:.2f}",
+            "Price (Country)": f"{csym}{res['latest_close']:,.2f} ({ccode})",
+            "Price (INR ₹)": inr_val_str,
+            "50-Day Avg": f"{csym}{res['latest_sma50']:,.2f}",
             "RSI (14)": f"{res['latest_rsi']:.1f}",
             "Profit Chance": f"{res['profit_chance']:.1f}%",
             "Loss Chance": f"{res['loss_chance']:.1f}%",
@@ -735,7 +844,6 @@ with tab_table:
             "P/E": str(fund.get("P/E Ratio", "N/A")),
             "Debt/Eq": str(fund.get("Debt to Equity", "N/A")),
             "ROE (%)": str(fund.get("ROE (%)", "N/A")),
-            "Op. Margin (%)": str(fund.get("Operating Margin (%)", "N/A")),
             "News": news.get("overall_sentiment", "Neutral"),
         })
 
