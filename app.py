@@ -1,3 +1,4 @@
+import json
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -16,29 +17,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
-POPULAR_NSE_STOCKS = [
-    ("TCS", "Tata Consultancy Services"),
-    ("INFY", "Infosys Ltd"),
-    ("WIPRO", "Wipro Ltd"),
-    ("RELIANCE", "Reliance Industries"),
-    ("HDFCBANK", "HDFC Bank"),
-    ("ICICIBANK", "ICICI Bank"),
-    ("SBIN", "State Bank of India"),
-    ("BHARTIARTL", "Bharti Airtel"),
-    ("ITC", "ITC Ltd"),
-    ("HCLTECH", "HCL Technologies"),
-    ("LT", "Larsen & Toubro"),
-    ("AXISBANK", "Axis Bank"),
-    ("KOTAKBANK", "Kotak Mahindra Bank"),
-    ("MARUTI", "Maruti Suzuki"),
-    ("BAJFINANCE", "Bajaj Finance"),
-    ("SUNPHARMA", "Sun Pharmaceutical"),
-    ("TATAMOTORS", "Tata Motors"),
-    ("TITAN", "Titan Company"),
-    ("ASIANPAINT", "Asian Paints"),
-    ("ADANIENT", "Adani Enterprises"),
-]
 
 st.markdown(
     """
@@ -80,16 +58,6 @@ st.markdown(
             font-size: 0.76rem;
             margin: 2px 6px 2px 0;
         }
-        .opt-chip {
-            display: inline-block;
-            background: rgba(20, 46, 80, 0.85);
-            color: #93c5fd;
-            border: 1px solid rgba(56, 189, 248, 0.25);
-            border-radius: 6px;
-            padding: 2px 7px;
-            font-size: 0.73rem;
-            margin: 2px 4px 6px 0;
-        }
         .level-box {
             background: rgba(13, 31, 56, 0.85);
             border: 1px solid rgba(56, 189, 248, 0.22);
@@ -105,6 +73,16 @@ st.markdown(
             border-radius: 12px;
             padding: 12px 14px;
         }
+        div[data-testid="stSidebar"] button[kind="secondary"] {
+            padding: 0.22rem 0.55rem;
+            font-size: 0.76rem;
+            border-radius: 8px;
+            border: 1px solid rgba(56, 189, 248, 0.28);
+            background: rgba(16, 40, 72, 0.75);
+            color: #bae6fd;
+            text-align: left;
+            justify-content: flex-start;
+        }
         @media (max-width: 768px) {
             .top-title {
                 font-size: 1.28rem;
@@ -119,58 +97,166 @@ st.markdown(
 )
 
 
-def format_nse_symbol(symbol: str) -> str:
-    symbol = symbol.strip().upper()
-    if not symbol:
-        return ""
-    if not symbol.endswith(".NS") and not symbol.endswith(".BO"):
-        symbol += ".NS"
-    return symbol
+CURRENCY_SYMBOLS = {
+    "INR": "₹",
+    "USD": "$",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+    "CNY": "¥",
+    "HKD": "HK$",
+    "SGD": "S$",
+    "AUD": "A$",
+    "CAD": "C$",
+    "CHF": "CHF ",
+    "KRW": "₩",
+}
 
 
-def get_matching_options(typed_text: str, limit: int = 3) -> list[tuple[str, str]]:
-    q = typed_text.strip().upper()
+def get_currency_symbol(currency_code: str, ticker_symbol: str = "") -> str:
+    code = (currency_code or "").upper().strip()
+    if code in CURRENCY_SYMBOLS:
+        return CURRENCY_SYMBOLS[code]
+    t = ticker_symbol.upper()
+    if t.endswith(".NS") or t.endswith(".BO"):
+        return "₹"
+    return f"{code} " if code else "$"
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def search_global_stocks_online(query: str, limit: int = 4) -> list[dict]:
+    q = query.strip()
     if not q:
-        return POPULAR_NSE_STOCKS[:limit]
-    matches = [
-        (sym, name)
-        for sym, name in POPULAR_NSE_STOCKS
-        if q in sym or q in name.upper()
-    ]
-    return matches[:limit]
+        return [
+            {"symbol": "TCS.NS", "name": "Tata Consultancy Services", "exchange": "NSE"},
+            {"symbol": "AAPL", "name": "Apple Inc.", "exchange": "NASDAQ"},
+            {"symbol": "AMZN", "name": "Amazon.com Inc.", "exchange": "NASDAQ"},
+            {"symbol": "NVDA", "name": "NVIDIA Corporation", "exchange": "NASDAQ"},
+        ][:limit]
+
+    keyword_hints = {
+        "AWS": "AMZN",
+        "AMAZON": "AMZN",
+        "GOOGLE": "GOOGL",
+        "FACEBOOK": "META",
+        "TATA": "TCS.NS",
+    }
+    search_q = keyword_hints.get(q.upper(), q)
+    results = []
+    seen = set()
+
+    # 1. Yahoo Finance Search API (Online)
+    for host in ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com"):
+        try:
+            encoded = urllib.parse.quote(search_q)
+            url = f"{host}/v1/finance/search?q={encoded}&quotesCount=10&newsCount=0&listsCount=0"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Accept": "application/json",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for item in data.get("quotes", []):
+                qtype = str(item.get("quoteType", "")).upper()
+                if qtype and qtype not in {"EQUITY", "ETF", "INDEX"}:
+                    continue
+                sym = str(item.get("symbol", "")).strip().upper()
+                name = str(item.get("shortname") or item.get("longname") or sym).strip()
+                exch = str(item.get("exchDisp") or item.get("exchange") or "").strip()
+                if sym and sym not in seen:
+                    seen.add(sym)
+                    results.append({"symbol": sym, "name": name, "exchange": exch})
+                    if len(results) >= limit:
+                        return results
+        except Exception:
+            continue
+
+    # 2. yfinance Search fallback (Online)
+    try:
+        s_obj = yf.Search(search_q, max_results=8, news_count=0, enable_fuzzy_query=True)
+        for item in getattr(s_obj, "quotes", []) or []:
+            sym = str(item.get("symbol", "")).strip().upper()
+            name = str(item.get("shortname") or item.get("longname") or sym).strip()
+            exch = str(item.get("exchDisp") or item.get("exchange") or "").strip()
+            if sym and sym not in seen:
+                seen.add(sym)
+                results.append({"symbol": sym, "name": name, "exchange": exch})
+                if len(results) >= limit:
+                    return results
+    except Exception:
+        pass
+
+    return results
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+def resolve_online_ticker(raw_input: str) -> str:
+    text = raw_input.strip()
+    if not text:
+        return ""
+    upper = text.upper()
+
+    if "." in upper or "^" in upper or "-" in upper:
+        return upper
+
+    matches = search_global_stocks_online(text, limit=6)
+    if matches:
+        for m in matches:
+            if m["symbol"] == upper:
+                return m["symbol"]
+        for m in matches:
+            if m["symbol"] == f"{upper}.NS":
+                return m["symbol"]
+        return matches[0]["symbol"]
+
+    return upper
+
+
+@st.cache_data(ttl=900, show_spinner=False)
 def fetch_price_and_fundamentals(ticker_symbol: str, period: str = "5y"):
     stock = yf.Ticker(ticker_symbol)
     price_df = stock.history(period=period)
     if price_df.empty:
-        return None, {}
+        return None, {}, "$"
 
     price_df = price_df[["Open", "High", "Low", "Close", "Volume"]].reset_index()
     price_df["Date"] = pd.to_datetime(price_df["Date"]).dt.tz_localize(None)
 
-    info = stock.info or {}
+    info = {}
+    try:
+        info = stock.info or {}
+    except Exception:
+        info = {}
+
+    curr_code = info.get("currency", "INR" if ticker_symbol.endswith((".NS", ".BO")) else "USD")
+    curr_sym = get_currency_symbol(curr_code, ticker_symbol)
+
     market_cap_raw = info.get("marketCap")
     debt_to_equity_raw = info.get("debtToEquity")
     op_margin_raw = info.get("operatingMargins")
     roe_raw = info.get("returnOnEquity")
     promoter_raw = info.get("heldPercentInsiders")
 
+    scale_div = 1e7 if curr_sym == "₹" else 1e6
+    cap_label = "Market Cap (Cr ₹)" if curr_sym == "₹" else f"Market Cap (M {curr_sym.strip()})"
+
     fundamentals = {
-        "Company Name": info.get("longName", ticker_symbol),
-        "Current Price (INR)": info.get("currentPrice", round(float(price_df["Close"].iloc[-1]), 2)),
-        "Market Cap (Cr INR)": round(market_cap_raw / 1e7, 2) if market_cap_raw else "N/A",
+        "Company Name": info.get("longName") or info.get("shortName") or ticker_symbol,
+        "Exchange": info.get("exchange", "Global"),
+        "Current Price": info.get("currentPrice", round(float(price_df["Close"].iloc[-1]), 2)),
+        cap_label: round(market_cap_raw / scale_div, 2) if market_cap_raw else "N/A",
         "P/E Ratio": round(info["trailingPE"], 2) if info.get("trailingPE") else "N/A",
         "Debt to Equity": round(debt_to_equity_raw / 100, 2) if debt_to_equity_raw is not None else "N/A",
         "Operating Margin (%)": round(op_margin_raw * 100, 2) if op_margin_raw is not None else "N/A",
         "ROE (%)": round(roe_raw * 100, 2) if roe_raw is not None else "N/A",
-        "Promoter Holding (%)": round(promoter_raw * 100, 2) if promoter_raw is not None else "N/A",
+        "Promoter / Insider (%)": round(promoter_raw * 100, 2) if promoter_raw is not None else "N/A",
     }
-    return price_df, fundamentals
+    return price_df, fundamentals, curr_sym
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     out["SMA_20"] = out["Close"].rolling(window=20).mean()
@@ -194,41 +280,72 @@ def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def fetch_and_score_news(stock_name: str, max_items: int = 4) -> dict:
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_and_score_news(stock_name: str, company_name: str = "", ticker_full: str = "", max_items: int = 5) -> dict:
     positive_words = {
-        "surge", "jump", "rally", "gain", "profit", "beat", "growth", "deal",
-        "order", "win", "upgrade", "buy", "bullish", "high", "strong", "boost",
-        "dividend", "expansion", "rise", "up", "record", "partnership", "launch",
+        "surge", "surges", "jump", "jumps", "rally", "rallies", "gain", "gains",
+        "profit", "beat", "beats", "growth", "deal", "order", "win", "wins",
+        "upgrade", "upgrades", "buy", "bullish", "high", "strong", "boost",
+        "dividend", "expansion", "rise", "rises", "record", "partnership", "launch",
     }
     negative_words = {
-        "fall", "drop", "slump", "loss", "miss", "decline", "cut", "downgrade",
-        "sell", "bearish", "low", "weak", "crash", "penalty", "probe", "layoff",
-        "down", "plunge", "risk", "warning", "debt", "lawsuit", "delay",
+        "fall", "falls", "drop", "drops", "slump", "loss", "losses", "miss",
+        "misses", "decline", "cut", "cuts", "downgrade", "downgrades", "sell",
+        "bearish", "low", "weak", "crash", "penalty", "probe", "layoff",
+        "layoffs", "plunge", "risk", "warning", "debt", "lawsuit", "delay",
     }
 
-    try:
-        query = urllib.parse.quote(f"{stock_name} stock OR share India when:7d")
-        url = f"https://news.google.com/rss/search?q={query}&hl=en-IN&gl=IN&ceid=IN:en"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as response:
-            xml_data = response.read()
+    search_term = company_name.strip() if company_name and company_name.upper() != stock_name.upper() else stock_name
+    articles = []
+    seen_titles = set()
 
-        root = ET.fromstring(xml_data)
-        articles = []
-        for item in root.findall(".//item")[:max_items]:
-            title = item.findtext("title", default="").strip()
-            source_el = item.find("source")
-            source = source_el.text.strip() if source_el is not None and source_el.text else "News"
-            if title:
-                articles.append({"title": title, "source": source})
-    except Exception:
-        articles = []
+    def parse_rss_url(rss_url: str):
+        try:
+            req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=6) as response:
+                xml_data = response.read()
+            root = ET.fromstring(xml_data)
+            for item in root.findall(".//item"):
+                title = (item.findtext("title") or "").strip()
+                source_el = item.find("source")
+                source = (
+                    source_el.text.strip()
+                    if source_el is not None and source_el.text
+                    else "Global Finance"
+                )
+                norm_title = title.lower()
+                if title and norm_title not in seen_titles:
+                    seen_titles.add(norm_title)
+                    articles.append({"title": title, "source": source})
+                    if len(articles) >= max_items:
+                        break
+        except Exception:
+            pass
+
+    global_query = urllib.parse.quote(
+        f'({stock_name} OR "{search_term}") (stock OR shares OR earnings OR market) '
+        f'(site:reuters.com OR site:cnbc.com OR site:marketwatch.com OR site:finance.yahoo.com) when:7d'
+    )
+    parse_rss_url(
+        f"https://news.google.com/rss/search?q={global_query}&hl=en-US&gl=US&ceid=US:en"
+    )
+
+    if len(articles) < max_items:
+        broad_query = urllib.parse.quote(f"{stock_name} {search_term} stock market news when:7d")
+        parse_rss_url(
+            f"https://news.google.com/rss/search?q={broad_query}&hl=en-US&gl=US&ceid=US:en"
+        )
+
+    if len(articles) < max_items:
+        yahoo_ticker = urllib.parse.quote((ticker_full or stock_name).strip().upper())
+        parse_rss_url(
+            f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={yahoo_ticker}&region=US&lang=en-US"
+        )
 
     scored = []
     total = 0.0
-    for a in articles:
-        words = set(w.strip(".,:;!?()[]'\"-%").lower() for w in a["title"].split())
+    for a in articles[:max_items]:
+        words = set(w.strip(".,:;!?()[]'\"-%$₹€£¥").lower() for w in a["title"].split())
         pos_hits = len(words & positive_words)
         neg_hits = len(words & negative_words)
         if pos_hits > neg_hits:
@@ -238,10 +355,18 @@ def fetch_and_score_news(stock_name: str, max_items: int = 4) -> dict:
         else:
             score, label = 0.0, "Neutral"
         total += score
-        scored.append({"title": a["title"], "source": a["source"], "score": round(score, 2), "label": label})
+        scored.append({
+            "title": a["title"],
+            "source": a["source"],
+            "score": round(score, 2),
+            "label": label,
+        })
 
-    avg_score = round(total / len(articles), 2) if articles else 0.0
-    overall = "Bullish" if avg_score >= 0.15 else ("Bearish" if avg_score <= -0.15 else "Neutral")
+    avg_score = round(total / len(scored), 2) if scored else 0.0
+    overall = (
+        "Bullish" if avg_score >= 0.15
+        else ("Bearish" if avg_score <= -0.15 else "Neutral")
+    )
     return {
         "overall_sentiment": overall,
         "sentiment_score": avg_score,
@@ -249,7 +374,7 @@ def fetch_and_score_news(stock_name: str, max_items: int = 4) -> dict:
     }
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def cached_horizon_estimate_v2(
     ticker: str,
     period: str,
@@ -367,8 +492,8 @@ def build_health_badges(fundamentals: dict) -> list[str]:
     return badges if badges else ["Limited Fundamentals"]
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def build_clean_price_chart(clean_name: str, dates_tuple: tuple, close_tuple: tuple):
+@st.cache_data(ttl=900, show_spinner=False)
+def build_clean_price_chart(clean_name: str, curr_sym: str, dates_tuple: tuple, close_tuple: tuple):
     fig = go.Figure()
     fig.add_trace(
         go.Scatter(
@@ -387,10 +512,14 @@ def build_clean_price_chart(clean_name: str, dates_tuple: tuple, close_tuple: tu
         plot_bgcolor="rgba(9, 22, 41, 0.72)",
         height=320,
         margin=dict(l=18, r=18, t=16, b=18),
-        yaxis_title="Close Price (₹)",
+        yaxis_title=f"Close Price ({curr_sym})",
         showlegend=False,
     )
     return fig
+
+
+def select_suggestion(box_key: str, selected_symbol: str):
+    st.session_state[box_key] = selected_symbol
 
 
 # --- TOP HEADER ---
@@ -398,7 +527,7 @@ st.markdown(
     """
     <div class="top-header">
         <div class="top-title">📈 AI Stock Market Analyzer</div>
-        <p class="top-subtitle">7 Separate Stock Boxes + Live Options • Individual Stock Info & Clean Graph • Final Comparison Table</p>
+        <p class="top-subtitle">7 Separate Stock Boxes • 100% Online Global Search • World Financial News • Clean Graphs & Comparison Table</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -427,43 +556,62 @@ with st.sidebar:
         selected_days = int(years_val * 252)
         selected_label = f"{years_val} Year(s) (~{selected_days} trading days)"
 
-    st.header("2. 7 Alag-Alag Stock Boxes")
-    default_slots = ["TCS", "INFY", "WIPRO", "RELIANCE", "HDFCBANK", "ITC", "HCLTECH"]
+    st.header("2. 7 Alag-Alag Stock Boxes (Online Search)")
+    st.caption("Koi bhi stock ya company naam (capital/small) likhein — neeche live options aayenge, click karke chunein.")
+    default_slots = ["TCS.NS", "AAPL", "MSFT", "RELIANCE.NS", "NVDA", "ITC.NS", "TSLA"]
     slot_values = []
 
     for i in range(7):
-        val = st.text_input(f"Stock {i + 1}", value=default_slots[i], key=f"stock_box_{i}")
-        opts = get_matching_options(val, limit=3)
-        opts_html = "".join(f'<span class="opt-chip">{s} • {n.split()[0]}</span>' for s, n in opts)
-        st.markdown(f"<div>{opts_html}</div>", unsafe_allow_html=True)
+        box_key = f"stock_box_{i}"
+        if box_key not in st.session_state:
+            st.session_state[box_key] = default_slots[i]
+
+        val = st.text_input(
+            f"Stock {i + 1}",
+            key=box_key,
+            placeholder="Type e.g. amazon, tata, reliance, apple...",
+        )
+        live_opts = search_global_stocks_online(val, limit=3)
+        if live_opts:
+            for opt_idx, opt in enumerate(live_opts):
+                short_name = opt["name"][:22]
+                exch_tag = f" ({opt['exchange']})" if opt["exchange"] else ""
+                st.button(
+                    f"↳ {opt['symbol']} • {short_name}{exch_tag}",
+                    key=f"pick_{i}_{opt_idx}_{opt['symbol']}",
+                    on_click=select_suggestion,
+                    args=(box_key, opt["symbol"]),
+                    use_container_width=True,
+                )
         slot_values.append(val)
 
     st.header("3. Risk Calculator")
-    invest_amount = st.number_input("Sample Amount (₹)", min_value=500, max_value=10000000, value=10000, step=500)
+    invest_amount = st.number_input("Sample Amount", min_value=500, max_value=10000000, value=10000, step=500)
     st.button("Update Analysis", type="primary", use_container_width=True)
 
 # --- COLLECT UNIQUE STOCKS ---
 ordered_tickers = []
 for raw_s in slot_values:
-    fmt = format_nse_symbol(raw_s)
+    fmt = resolve_online_ticker(raw_s)
     if fmt and fmt not in ordered_tickers:
         ordered_tickers.append(fmt)
 
 if not ordered_tickers:
-    st.warning("Kam se kam ek stock box mein symbol daalein (jaise TCS).")
+    st.warning("Kam se kam ek stock box mein symbol ya company naam daalein (jaise TCS, Apple, Amazon).")
     st.stop()
 
 # --- COMPUTE DATA FOR EACH STOCK ---
 stock_bundles = []
 for sym in ordered_tickers:
-    s_clean = sym.replace(".NS", "").replace(".BO", "")
-    s_df, s_fund = fetch_price_and_fundamentals(sym, period=period)
+    s_clean = sym.split(".")[0]
+    s_df, s_fund, curr_sym = fetch_price_and_fundamentals(sym, period=period)
     if s_df is None or s_df.empty:
-        st.warning(f"'{s_clean}' ka data nahi mila — skip kiya gaya.")
+        st.warning(f"'{sym}' ka data nahi mila — skip kiya gaya.")
         continue
 
     s_ind = add_technical_indicators(s_df)
-    s_news = fetch_and_score_news(s_clean, max_items=4)
+    comp_name = str(s_fund.get("Company Name", s_clean))
+    s_news = fetch_and_score_news(s_clean, company_name=comp_name, ticker_full=sym, max_items=5)
     s_score = float(s_news.get("sentiment_score", 0.0))
 
     s_args = (
@@ -480,7 +628,8 @@ for sym in ordered_tickers:
     stock_bundles.append({
         "ticker": sym,
         "clean_name": s_clean,
-        "company_name": str(s_fund.get("Company Name", s_clean)),
+        "curr_sym": curr_sym,
+        "company_name": comp_name,
         "df": s_ind,
         "fundamentals": s_fund,
         "sentiment": s_news,
@@ -494,7 +643,7 @@ if not stock_bundles:
 tab_stocks, tab_table, tab_news = st.tabs([
     "📌 Stock-by-Stock Info & Graphs",
     "📋 Final Comparison Table (All Stocks)",
-    "📰 News & Risk Note",
+    "📰 Global News & Risk Note",
 ])
 
 with tab_stocks:
@@ -504,17 +653,18 @@ with tab_stocks:
     for idx, b in enumerate(stock_bundles):
         res = b["res"]
         fund = b["fundamentals"]
+        csym = b["curr_sym"]
         p_chance = res["profit_chance"]
         l_chance = res["loss_chance"]
         conviction = get_conviction_label(p_chance)
         bias = "Bullish Tilt" if p_chance >= 58 else ("Bearish Tilt" if l_chance >= 58 else "Balanced / Mixed")
 
         with st.expander(
-            f"{idx + 1}. {b['clean_name']} ({b['company_name']})  —  Profit: {p_chance:.1f}% | Loss: {l_chance:.1f}%",
+            f"{idx + 1}. {b['ticker']} ({b['company_name']})  —  Profit: {p_chance:.1f}% | Loss: {l_chance:.1f}%",
             expanded=(idx == 0),
         ):
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Closing Price", f"₹{res['latest_close']:.2f}")
+            m1.metric("Closing Price", f"{csym}{res['latest_close']:.2f}")
             m2.metric("Profit Chance", f"{p_chance:.1f}%", delta=bias)
             m3.metric("Loss Chance", f"{l_chance:.1f}%", delta_color="inverse")
             m4.metric("Conviction", conviction)
@@ -524,8 +674,8 @@ with tab_stocks:
             st.markdown(
                 f"""
                 <div class="level-box">
-                    <strong>Closing Price:</strong> ₹{res['latest_close']:.2f} &nbsp;|&nbsp;
-                    <strong>50-Day Average:</strong> ₹{res['latest_sma50']:.2f} &nbsp;|&nbsp;
+                    <strong>Closing Price:</strong> {csym}{res['latest_close']:.2f} &nbsp;|&nbsp;
+                    <strong>50-Day Average:</strong> {csym}{res['latest_sma50']:.2f} &nbsp;|&nbsp;
                     <strong>RSI (14):</strong> {res['latest_rsi']:.1f}
                 </div>
                 """,
@@ -537,8 +687,8 @@ with tab_stocks:
             r2.metric("10% Worst Move", f"{res['p10_ret']:+.1f}%")
             r3.metric("10% Best Move", f"{res['p90_ret']:+.1f}%")
             r4.metric(
-                f"₹{invest_amount:,.0f} Est. Range",
-                f"₹{invest_amount * res['p10_ret'] / 100:+,.0f} to ₹{invest_amount * res['p90_ret'] / 100:+,.0f}",
+                f"{csym}{invest_amount:,.0f} Est. Range",
+                f"{csym}{invest_amount * res['p10_ret'] / 100:+,.0f} to {csym}{invest_amount * res['p90_ret'] / 100:+,.0f}",
             )
 
             badges_html = "".join(f'<span class="pill-badge">{tag}</span>' for tag in build_health_badges(fund))
@@ -547,17 +697,19 @@ with tab_stocks:
             f_cols = st.columns(4)
             f_keys = [k for k in fund.keys() if k != "Company Name"]
             for f_idx, key in enumerate(f_keys):
-                f_cols[f_idx % 4].metric(key, str(fund[key]))
+                val_str = f"{csym}{fund[key]}" if key == "Current Price" and isinstance(fund[key], (int, float)) else str(fund[key])
+                f_cols[f_idx % 4].metric(key, val_str)
 
             plot_tail = b["df"].tail(120)
             st.plotly_chart(
                 build_clean_price_chart(
-                    b["clean_name"],
+                    b["ticker"],
+                    csym,
                     tuple(plot_tail["Date"].dt.strftime("%Y-%m-%d").tolist()),
                     tuple(plot_tail["Close"].round(2).tolist()),
                 ),
                 use_container_width=True,
-                key=f"clean_graph_{b['clean_name']}_{idx}",
+                key=f"clean_graph_{b['ticker']}_{idx}",
             )
 
 with tab_table:
@@ -567,17 +719,19 @@ with tab_table:
         res = b["res"]
         fund = b["fundamentals"]
         news = b["sentiment"]
+        csym = b["curr_sym"]
         table_rows.append({
-            "Stock": b["clean_name"],
-            "Closing Price": f"₹{res['latest_close']:.2f}",
-            "50-Day Avg": f"₹{res['latest_sma50']:.2f}",
+            "Ticker": b["ticker"],
+            "Company": b["company_name"],
+            "Closing Price": f"{csym}{res['latest_close']:.2f}",
+            "50-Day Avg": f"{csym}{res['latest_sma50']:.2f}",
             "RSI (14)": f"{res['latest_rsi']:.1f}",
             "Profit Chance": f"{res['profit_chance']:.1f}%",
             "Loss Chance": f"{res['loss_chance']:.1f}%",
             "Conviction": get_conviction_label(res["profit_chance"]),
             "Avg Return": f"{res['avg_ret']:+.1f}%",
             "10th–90th %ile": f"{res['p10_ret']:+.1f}% to {res['p90_ret']:+.1f}%",
-            "Est. ₹ Range": f"₹{invest_amount * res['p10_ret'] / 100:+,.0f} to ₹{invest_amount * res['p90_ret'] / 100:+,.0f}",
+            "Est. Range": f"{csym}{invest_amount * res['p10_ret'] / 100:+,.0f} to {csym}{invest_amount * res['p90_ret'] / 100:+,.0f}",
             "P/E": str(fund.get("P/E Ratio", "N/A")),
             "Debt/Eq": str(fund.get("Debt to Equity", "N/A")),
             "ROE (%)": str(fund.get("ROE (%)", "N/A")),
@@ -596,12 +750,17 @@ with tab_table:
     )
 
 with tab_news:
-    st.markdown("### Offline News Headlines & Disclaimer")
+    st.markdown("### Global Financial News Headlines & Disclaimer")
+    st.caption("Sources: Reuters, CNBC, MarketWatch, Yahoo Finance & Global Market RSS feeds (no API key required).")
     for b in stock_bundles:
         news = b["sentiment"]
-        st.markdown(f"**{b['clean_name']}** — `{news.get('overall_sentiment', 'Neutral')}` ({float(news.get('sentiment_score', 0)):+.2f})")
-        for h in news.get("headline_scores", []):
-            st.write(f"- **[{h['label']} | {h['score']:+.2f}]** {h['title']} *({h['source']})*")
+        st.markdown(f"**{b['ticker']}** ({b['company_name']}) — `{news.get('overall_sentiment', 'Neutral')}` ({float(news.get('sentiment_score', 0)):+.2f})")
+        headlines = news.get("headline_scores", [])
+        if headlines:
+            for h in headlines:
+                st.write(f"- **[{h['label']} | {h['score']:+.2f}]** {h['title']} *({h['source']})*")
+        else:
+            st.write("- Recent 7-day global headlines not available for this ticker.")
 
     st.warning(
         "Yeh tool sirf educational aur historical research ke liye hai. "
